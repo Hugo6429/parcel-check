@@ -19,6 +19,7 @@ label.cross{background:#ffe8a3}
 label.done{background:#d5dbe0;color:#6b7884;text-decoration:line-through}
 label small.unit{margin-left:0;min-width:64px}
 label span+small.unit{margin-left:auto}
+em{font-style:normal;font-weight:700;color:#c62828}
 .mv{display:flex;align-items:center;gap:8px;margin:8px 10px;padding:6px;background:#fff;border-radius:8px}
 .mv label{margin:0;padding:8px;gap:8px;background:none}
 .mv>label{min-width:96px}
@@ -60,6 +61,13 @@ try {
 })();
 
 function render({ t, d, m = [], h = {} }) {
+  // 件數 ×N 用紅字
+  const mark = text => {
+    const [name, n] = String(text).split(' ×');
+    const s = el('span', name);
+    if (n) s.append(el('em', ' ×' + n));
+    return s;
+  };
   const unit = no => typeof h[no] === 'number' ? Math.floor(h[no] / 100) + '#' + String(h[no] % 100).padStart(2, '0') : h[no] || '';
   const store = 'pk-' + t;
   let done = new Set();
@@ -84,7 +92,7 @@ function render({ t, d, m = [], h = {} }) {
       const box = el('input');
       box.type = 'checkbox';
       box.checked = done.has(k);
-      label.append(box, el('span', text));
+      label.append(box, mark(text));
       return { label, box };
     };
     const main = check(key, no);
@@ -124,7 +132,7 @@ function render({ t, d, m = [], h = {} }) {
     const box = el('input');
     box.type = 'checkbox';
     box.checked = done.has(key);
-    row.append(box, el('span', title));
+    row.append(box, mark(title));
     if (note) row.append(el('small', note));
     if (end) row.append(el('small', end, 'unit'));
     if (cross) row.classList.add('cross');
