@@ -17,9 +17,16 @@ label small{font-size:15px;font-weight:400;margin-left:auto;text-align:right}
 input{width:28px;height:28px;flex:none;accent-color:#0f766e}
 label.cross{background:#ffe8a3}
 label.done{background:#d5dbe0;color:#6b7884;text-decoration:line-through}
-.hide label.done{display:none}
+.mv{display:flex;align-items:center;gap:8px;margin:8px 10px;padding:6px;background:#fff;border-radius:8px}
+.mv label{margin:0;padding:8px;gap:8px;background:none}
+.mv>label{min-width:96px}
+.places{display:flex;flex-wrap:wrap;gap:6px;flex:1}
+.places label{font-size:18px;font-weight:400;border:1px solid #9aa7b2}
+.places label.target{border:2px solid #0f766e;font-weight:700}
+.mv.done{background:#d4f5d4}
+.hide label.done,.hide .mv.done{display:none}
 footer{display:flex;position:fixed;bottom:0;left:0;right:0;gap:8px;padding:10px 10px calc(10px + env(safe-area-inset-bottom));background:#fff}
-button{flex:1;padding:12px 0;font-size:16px;border:1px solid #9aa7b2;border-radius:8px;background:#fff;color:#17212b}
+button{flex:1;padding:12px 0;font-size:14px;border:1px solid #9aa7b2;border-radius:8px;background:#fff;color:#17212b}
 p{margin:20px 14px}
 </style>
 </head>
@@ -29,6 +36,7 @@ p{margin:20px 14px}
 <main></main>
 <footer hidden>
 <button id="only">只看未完成</button>
+<button id="fix">複製修正清單</button>
 <button id="copy">複製未完成清單</button>
 <button id="reset">全部清除</button>
 </footer>
@@ -58,6 +66,50 @@ function render({ t, d }) {
     const list = lists[mode];
     $('sum').textContent = `${mode === 'move' ? '已移好' : '已核對'} ${list.filter(x => done.has(x.key)).length} / ${list.length} 項`;
   };
+  // 移位置：左邊框＝此編號完成；位置前的框＝移到這裡（單選）
+  function addMove(no) {
+    const key = 'mv|' + no;
+    const row = el('div', '', 'mv');
+    const check = (k, text) => {
+      const label = el('label');
+      const box = el('input');
+      box.type = 'checkbox';
+      box.checked = done.has(k);
+      label.append(box, el('span', text));
+      return { label, box };
+    };
+    const main = check(key, no);
+    const places = el('div', '', 'places');
+    const spots = d.filter(([loc]) => where[no].includes(loc)).map(([loc, items]) => {
+      const n = items.find(x => x[0] === no)[1];
+      const name = loc + (n > 1 ? ' ×' + n : '');
+      const c = check(`to|${no}|${loc}`, name);
+      places.append(c.label);
+      return { ...c, loc, name, key: `to|${no}|${loc}` };
+    });
+    const paint = () => {
+      row.classList.toggle('done', main.box.checked);
+      spots.forEach(x => x.label.classList.toggle('target', x.box.checked));
+    };
+    main.box.onchange = () => {
+      main.box.checked ? done.add(key) : done.delete(key);
+      paint(); save(); count();
+    };
+    spots.forEach(x => x.box.onchange = () => {
+      spots.forEach(o => { if (o !== x) o.box.checked = false; o.box.checked ? done.add(o.key) : done.delete(o.key); });
+      paint(); save();
+    });
+    paint();
+    row.append(main.label, places);
+    views.move.append(row);
+    const target = () => spots.find(x => x.box.checked);
+    lists.move.push({
+      key, row, box: main.box, target, no,
+      text: `${no}：${spots.map(x => x.name).join('、')}`,
+      clear: () => { spots.forEach(x => { x.box.checked = false; done.delete(x.key); }); paint(); }
+    });
+  }
+
   function addRow(m, key, title, note, text, cross) {
     const row = el('label');
     const box = el('input');
@@ -78,11 +130,7 @@ function render({ t, d }) {
 
   Object.keys(where).filter(no => where[no].length > 1)
     .sort((a, b) => a.localeCompare(b, 'zh-Hant', { numeric: true }))
-    .forEach(no => {
-      const detail = d.filter(([loc]) => where[no].includes(loc))
-        .map(([loc, items]) => `${loc} ×${items.find(x => x[0] === no)[1]}`).join('、');
-      addRow('move', 'mv|' + no, no, detail, `${no}：${detail}`);
-    });
+    .forEach(addMove);
   if (!lists.move.length) views.move.append(el('p', '沒有需要移位置的編號。'));
 
   d.forEach(([loc, items]) => {
@@ -101,6 +149,7 @@ function render({ t, d }) {
     views.move.hidden = m !== 'move';
     views.all.hidden = m !== 'all';
     tabs.forEach(t => t.classList.toggle('on', t.dataset.mode === m));
+    $('fix').hidden = m !== 'move';
     count(); scrollTo(0, 0);
   };
   tabs.forEach(t => t.onclick = () => show(t.dataset.mode));
@@ -116,10 +165,17 @@ function render({ t, d }) {
     try { await navigator.clipboard.writeText(text); alert('已複製，可貼到 LINE'); }
     catch (e) { prompt('請長按複製', text); }
   };
+  $('fix').onclick = async () => {
+    const moved = lists.move.filter(x => done.has(x.key) && x.target());
+    if (!moved.length) return alert('請先勾選移到的位置，並勾選左邊的編號。');
+    const text = `系統位置待修正（${t}）\n` + moved.map(x => `${x.no} → ${x.target().loc}`).join('\n');
+    try { await navigator.clipboard.writeText(text); alert('已複製，可貼到 LINE'); }
+    catch (e) { prompt('請長按複製', text); }
+  };
   $('reset').onclick = () => {
     if (!confirm('確定清除目前這份清單的勾選？')) return;
     lists[mode].forEach(x => done.delete(x.key)); save();
-    lists[mode].forEach(x => { x.box.checked = false; x.row.classList.remove('done'); });
+    lists[mode].forEach(x => { x.box.checked = false; x.row.classList.remove('done'); if (x.clear) x.clear(); });
     count();
   };
 }
