@@ -8,7 +8,9 @@
 <style>
 body{margin:0;font-family:"PingFang TC","Microsoft JhengHei",sans-serif;background:#eef2f4;color:#17212b;padding-bottom:90px}
 header{position:sticky;top:0;background:#0f766e;color:#fff;padding:10px 14px}
-header b{font-size:20px}header div{font-size:13px}
+header b{font-size:20px}
+nav{display:flex;gap:8px;margin-top:8px}nav button.on{background:#ffe8a3;font-weight:700}
+[hidden]{display:none!important}header div{font-size:13px}
 h2{margin:18px 14px 6px;font-size:19px}
 label{display:flex;align-items:center;gap:14px;margin:6px 10px;padding:12px 14px;background:#fff;border-radius:8px;font-size:26px;font-weight:700}
 label small{font-size:15px;font-weight:400;margin-left:auto;text-align:right}
@@ -16,13 +18,14 @@ input{width:28px;height:28px;flex:none;accent-color:#0f766e}
 label.cross{background:#ffe8a3}
 label.done{background:#d5dbe0;color:#6b7884;text-decoration:line-through}
 .hide label.done{display:none}
-footer{position:fixed;bottom:0;left:0;right:0;display:flex;gap:8px;padding:10px 10px calc(10px + env(safe-area-inset-bottom));background:#fff}
+footer{display:flex;position:fixed;bottom:0;left:0;right:0;gap:8px;padding:10px 10px calc(10px + env(safe-area-inset-bottom));background:#fff}
 button{flex:1;padding:12px 0;font-size:16px;border:1px solid #9aa7b2;border-radius:8px;background:#fff;color:#17212b}
 p{margin:20px 14px}
 </style>
 </head>
 <body>
-<header><b id="sum">包裹核對</b><div id="time"></div></header>
+<header><b id="sum">包裹核對</b><div id="time"></div>
+<nav hidden><button data-mode="move">移位置</button><button data-mode="all">全區驗證</button></nav></header>
 <main></main>
 <footer hidden>
 <button id="only">只看未完成</button>
@@ -48,45 +51,75 @@ function render({ t, d }) {
   const save = () => { try { localStorage.setItem(store, JSON.stringify([...done])); } catch (e) {} };
   const where = {};
   d.forEach(([loc, items]) => items.forEach(([no]) => (where[no] = where[no] || []).push(loc)));
-  const all = [];
-  const count = () => $('sum').textContent = `已完成 ${all.filter(x => done.has(x.key)).length} / ${all.length} 項`;
+  const lists = { move: [], all: [] };
+  const views = { move: el('section'), all: el('section') };
+  let mode = 'move';
+  const count = () => {
+    const list = lists[mode];
+    $('sum').textContent = `${mode === 'move' ? '已移好' : '已核對'} ${list.filter(x => done.has(x.key)).length} / ${list.length} 項`;
+  };
+  function addRow(m, key, title, note, text, cross) {
+    const row = el('label');
+    const box = el('input');
+    box.type = 'checkbox';
+    box.checked = done.has(key);
+    row.append(box, el('span', title));
+    if (note) row.append(el('small', note));
+    if (cross) row.classList.add('cross');
+    row.classList.toggle('done', box.checked);
+    box.onchange = () => {
+      box.checked ? done.add(key) : done.delete(key);
+      row.classList.toggle('done', box.checked);
+      save(); count();
+    };
+    views[m].append(row);
+    lists[m].push({ key, box, row, text });
+  }
+
+  Object.keys(where).filter(no => where[no].length > 1)
+    .sort((a, b) => a.localeCompare(b, 'zh-Hant', { numeric: true }))
+    .forEach(no => {
+      const detail = d.filter(([loc]) => where[no].includes(loc))
+        .map(([loc, items]) => `${loc} ×${items.find(x => x[0] === no)[1]}`).join('、');
+      addRow('move', 'mv|' + no, no, detail, `${no}：${detail}`);
+    });
+  if (!lists.move.length) views.move.append(el('p', '沒有需要移位置的編號。'));
 
   d.forEach(([loc, items]) => {
-    main.append(el('h2', `${loc}（${items.reduce((s, x) => s + x[1], 0)} 件）`));
+    views.all.append(el('h2', `${loc}（${items.reduce((s, x) => s + x[1], 0)} 件）`));
     items.forEach(([no, n]) => {
-      const key = loc + '|' + no;
-      const row = el('label');
-      const box = el('input');
-      box.type = 'checkbox';
-      box.checked = done.has(key);
-      row.append(box, el('span', no + (n > 1 ? ' ×' + n : '')));
       const others = where[no].filter(x => x !== loc);
-      if (others.length) { row.classList.add('cross'); row.append(el('small', '另在：' + others.join('、'))); }
-      row.classList.toggle('done', box.checked);
-      box.onchange = () => {
-        box.checked ? done.add(key) : done.delete(key);
-        row.classList.toggle('done', box.checked);
-        save(); count();
-      };
-      main.append(row);
-      all.push({ key, loc, no, n, box, row });
+      const name = no + (n > 1 ? ' ×' + n : '');
+      addRow('all', loc + '|' + no, name, others.length ? '另在：' + others.join('、') : '', `${loc}：${name}`, others.length > 0);
     });
   });
+  main.append(views.move, views.all);
+
+  const tabs = [...document.querySelectorAll('nav button')];
+  const show = m => {
+    mode = m;
+    views.move.hidden = m !== 'move';
+    views.all.hidden = m !== 'all';
+    tabs.forEach(t => t.classList.toggle('on', t.dataset.mode === m));
+    count(); scrollTo(0, 0);
+  };
+  tabs.forEach(t => t.onclick = () => show(t.dataset.mode));
+  document.querySelector('nav').hidden = false;
 
   $('time').textContent = '清單製表時間 ' + t;
   document.querySelector('footer').hidden = false;
-  count();
+  show(mode);
   $('only').onclick = e => e.target.textContent = main.classList.toggle('hide') ? '顯示全部' : '只看未完成';
   $('copy').onclick = async () => {
-    const left = all.filter(x => !done.has(x.key));
-    const text = `包裹未完成 ${left.length} 項（${t}）\n` + left.map(x => `${x.loc}：${x.no}${x.n > 1 ? ' ×' + x.n : ''}`).join('\n');
+    const left = lists[mode].filter(x => !done.has(x.key));
+    const text = `${mode === 'move' ? '移位置' : '全區驗證'}未完成 ${left.length} 項（${t}）\n` + left.map(x => x.text).join('\n');
     try { await navigator.clipboard.writeText(text); alert('已複製，可貼到 LINE'); }
     catch (e) { prompt('請長按複製', text); }
   };
   $('reset').onclick = () => {
-    if (!confirm('確定清除所有勾選？')) return;
-    done.clear(); save();
-    all.forEach(x => { x.box.checked = false; x.row.classList.remove('done'); });
+    if (!confirm('確定清除目前這份清單的勾選？')) return;
+    lists[mode].forEach(x => done.delete(x.key)); save();
+    lists[mode].forEach(x => { x.box.checked = false; x.row.classList.remove('done'); });
     count();
   };
 }
