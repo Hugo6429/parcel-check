@@ -1,7 +1,9 @@
-// 書籤小工具載入程式（防盜強化版）：不存明文密碼，僅將不可匯出金鑰存於 IndexedDB
+// 書籤小工具載入程式（防盜強化＋隱藏按鈕＋手機自動跳轉版）
 (async () => {
   const BASE = 'https://hugo6429.github.io/parcel-check/';
   const DB = 'pk-vault', ST = 'k';
+  const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+
   const openDB = () => new Promise((res, rej) => {
     const r = indexedDB.open(DB, 1);
     r.onupgradeneeded = () => r.result.createObjectStore(ST);
@@ -58,10 +60,25 @@
       }
     }
 
-    // 清除舊版曾寫入 localStorage 的明文密碼
     try { localStorage.removeItem('pk-access'); } catch (e) {}
 
-    // 清單密碼存於 localStorage；背景驗證若誤設成與安裝密碼相同會自動清除
+    // 隱藏網頁上多餘的「包裹位置核對」按鈕
+    if (!document.getElementById('pk-hide-btn')) {
+      const st = document.createElement('style');
+      st.id = 'pk-hide-btn';
+      st.textContent = '.pk-open{display:none!important}';
+      document.head.appendChild(st);
+    }
+
+    // 手機模式：攔截產生的網址並直接跳轉到 GitHub 核對頁
+    window.__PK_JUMP = isMobile;
+    if (isMobile) {
+      code = code.replace(
+        '_this.addData = function(data, mode) {',
+        '_this.addData = function(data, mode) { if (window.__PK_JUMP && /^https:\\/\\//.test(data)) { location.href = data; } '
+      );
+    }
+
     const store = {
       get: k => localStorage.getItem(k) || '',
       set: (k, v) => {
@@ -75,7 +92,20 @@
       },
     };
     new Function('PK_STORE', code)(store);
-    document.querySelector('.pk-open')?.click();
+
+    const openBtn = document.querySelector('.pk-open');
+    if (!openBtn) {
+      alert('找不到「信件包裹紀錄」標題或包裹表格，請確認已開啟包裹列表頁面。');
+      return;
+    }
+    openBtn.click();
+
+    // 手機模式：自動按下「手機 QR Code」以觸發資料打包與直接跳轉
+    if (isMobile) {
+      const qrBtn = [...document.querySelectorAll('#pk-overlay .pk-btn')]
+        .find(b => b.textContent.includes('QR Code'));
+      if (qrBtn) qrBtn.click();
+    }
   } catch (err) {
     console.error(err);
     alert('載入失敗：' + err.message + '\n（若網站限制外部程式，請告訴管理者）');
