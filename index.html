@@ -19,6 +19,8 @@ label.cross{background:#ffe8a3}
 label.done{background:#d5dbe0;color:#6b7884;text-decoration:line-through}
 button.cam{flex:none;padding:6px 12px;font-size:20px;background:#fff}
 label .cam{margin-left:8px}
+button.cam.seen{border:3px solid #1565c0;background:#cfe8ff}
+button.cam.seen::after{content:'✔';margin-left:3px;font-size:14px;color:#1565c0}
 .viewer{position:fixed;top:0;right:0;bottom:0;left:0;z-index:20;display:flex;flex-direction:column;gap:8px;padding:10px;background:#000;color:#fff}
 .viewer .cap{font-size:16px;font-weight:700}.viewer .x{align-self:flex-end;flex:none}
 .viewer .stage{flex:1;display:flex;align-items:center;justify-content:center;min-height:0}
@@ -62,7 +64,7 @@ try {
     const [sid, fid] = raw.slice(2).split('.');
     const res = await fetch(`https://script.google.com/macros/s/${sid}/exec?id=${encodeURIComponent(fid)}`);
     const text = (await res.text()).trim();
-    if (!res.ok || text.startsWith('ERR')) return main.replaceChildren(el('p', '清單已過期或不存在，請回電腦重新按「手機 QR Code」，再掃一次。'), el('p', '網頁版本 2.2'));
+    if (!res.ok || text.startsWith('ERR')) return main.replaceChildren(el('p', '清單已過期或不存在，請回電腦重新按「手機 QR Code」，再掃一次。'), el('p', '網頁版本 2.4'));
     raw = '!' + text;
   }
   const bin = atob(raw.replace(/^[~!]/, '').replace(/-/g, '+').replace(/_/g, '/'));
@@ -113,10 +115,24 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
   const unit = no => typeof h[no] === 'number' ? Math.floor(h[no] / 100) + '#' + String(h[no] % 100).padStart(2, '0') : h[no] || '';
   // 用清單內容當紀錄代號：重新掃描同一份清單，勾選紀錄會保留
   const hash = s => { let x = 5381; for (const c of s) x = ((x << 5) + x + c.charCodeAt(0)) | 0; return (x >>> 0).toString(36); };
-  const store = 'pk-' + hash(JSON.stringify({ d, m }));
-  let done = new Set();
-  try { done = new Set(JSON.parse(localStorage.getItem(store)) || []); } catch (e) {}
-  const save = () => { try { localStorage.setItem(store, JSON.stringify([...done])); } catch (e) {} };
+  const store = 'pk-r-' + hash(JSON.stringify({ d, m }));
+  // 勾選與看過照片的紀錄只保留 12 小時（從這一輪開始核對起算），過了自動重新開始
+  const KEEP = 12 * 3600 * 1000;
+  try { // 清掉已過期的舊紀錄與舊格式的紀錄
+    Object.keys(localStorage).forEach(k => {
+      if (/^pk-[0-9a-z]+(-seen)?$/.test(k) && k !== 'pk-secret') return localStorage.removeItem(k);
+      if (!k.startsWith('pk-r-')) return;
+      const r = JSON.parse(localStorage.getItem(k) || 'null');
+      if (!r || Date.now() - r.s > KEEP) localStorage.removeItem(k);
+    });
+  } catch (e) {}
+  let start = Date.now(), done = new Set(), seen = new Set();
+  try {
+    const r = JSON.parse(localStorage.getItem(store) || 'null');
+    if (r && Date.now() - r.s <= KEEP) { start = r.s; done = new Set(r.d); seen = new Set(r.v); }
+  } catch (e) {}
+  const save = () => { try { localStorage.setItem(store, JSON.stringify({ s: start, d: [...done], v: [...seen] })); } catch (e) {} };
+  save();
   const where = {};
   d.forEach(([loc, items]) => items.forEach(([no]) => (where[no] = where[no] || []).push(loc)));
   // 照片：連結有時效，過期請回電腦重新產生 QR Code
@@ -143,7 +159,15 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
   function photoBtn(key, no) {
     if (!ph[key]) return null;
     const b = el('button', '📷', 'cam'); b.type = 'button';
-    b.onclick = e => { e.preventDefault(); e.stopPropagation(); viewPhotos(no, ph[key]); };
+    b.dataset.pk = key;
+    if (seen.has(key)) b.classList.add('seen');
+    b.onclick = e => {
+      e.preventDefault(); e.stopPropagation();
+      viewPhotos(no, ph[key]);
+      seen.add(key); // 看過的照片按鈕加框，同編號的一起標示
+      save();
+      document.querySelectorAll(`button.cam[data-pk="${key}"]`).forEach(x => x.classList.add('seen'));
+    };
     return b;
   }
   const lists = { move: [], all: [], mail: [] };
@@ -254,7 +278,8 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
   tabs.forEach(t => t.onclick = () => show(t.dataset.mode));
   document.querySelector('nav').hidden = false;
 
-  $('time').textContent = '清單製表時間 ' + t + (exp ? `　照片有效至 ${hhmm}${expired() ? '（已過期）' : ''}` : '');
+  const until = new Date(start + KEEP).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false });
+  $('time').textContent = `清單製表時間 ${t}　勾選保留至 ${until}` + (exp ? `　照片有效至 ${hhmm}${expired() ? '（已過期）' : ''}` : '');
   document.querySelector('footer').hidden = false;
   show(mode);
   $('only').onclick = e => e.target.textContent = main.classList.toggle('hide') ? '顯示全部' : '只看未完成';
