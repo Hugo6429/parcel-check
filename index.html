@@ -17,6 +17,13 @@ label small{font-size:15px;font-weight:400;margin-left:auto;text-align:right}
 input{width:28px;height:28px;flex:none;accent-color:#0f766e}
 label.cross{background:#ffe8a3}
 label.done{background:#d5dbe0;color:#6b7884;text-decoration:line-through}
+button.cam{flex:none;padding:6px 12px;font-size:20px;background:#fff}
+label .cam{margin-left:8px}
+.viewer{position:fixed;top:0;right:0;bottom:0;left:0;z-index:20;display:flex;flex-direction:column;gap:8px;padding:10px;background:#000;color:#fff}
+.viewer .cap{font-size:16px;font-weight:700}.viewer .x{align-self:flex-end;flex:none}
+.viewer .stage{flex:1;display:flex;align-items:center;justify-content:center;min-height:0}
+.viewer .stage img{max-width:100%;max-height:100%}.viewer .stage p{margin:20px;font-size:18px;line-height:1.6}
+.viewer button{flex:none;padding:12px}
 label small.unit{margin-left:0;min-width:64px}
 label span+small.unit{margin-left:auto}
 em{font-style:normal;font-weight:700;color:#c62828}
@@ -50,7 +57,14 @@ const el = (tag, text, cls) => { const n = document.createElement(tag); n.textCo
 addEventListener('hashchange', () => location.reload());
 (async () => {
 try {
-  const raw = location.hash.slice(1);
+  let raw = location.hash.slice(1);
+  if (raw.startsWith('g=')) { // 清單存在雲端，用代碼下載（內容是加密的）
+    const [sid, fid] = raw.slice(2).split('.');
+    const res = await fetch(`https://script.google.com/macros/s/${sid}/exec?id=${encodeURIComponent(fid)}`);
+    const text = (await res.text()).trim();
+    if (!res.ok || text.startsWith('ERR')) return main.replaceChildren(el('p', '清單已過期或不存在，請回電腦重新按「手機 QR Code」，再掃一次。'), el('p', '網頁版本 2.2'));
+    raw = '!' + text;
+  }
   const bin = atob(raw.replace(/^[~!]/, '').replace(/-/g, '+').replace(/_/g, '/'));
   let bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
   if (raw[0] === '!') {
@@ -88,7 +102,7 @@ async function unlock(bytes) {
   }
 }
 
-function render({ t, d, m = [], h = {} }) {
+function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
   // 件數 ×N 用紅字
   const mark = text => {
     const [name, n] = String(text).split(' ×');
@@ -97,12 +111,41 @@ function render({ t, d, m = [], h = {} }) {
     return s;
   };
   const unit = no => typeof h[no] === 'number' ? Math.floor(h[no] / 100) + '#' + String(h[no] % 100).padStart(2, '0') : h[no] || '';
-  const store = 'pk-' + t;
+  // 用清單內容當紀錄代號：重新掃描同一份清單，勾選紀錄會保留
+  const hash = s => { let x = 5381; for (const c of s) x = ((x << 5) + x + c.charCodeAt(0)) | 0; return (x >>> 0).toString(36); };
+  const store = 'pk-' + hash(JSON.stringify({ d, m }));
   let done = new Set();
   try { done = new Set(JSON.parse(localStorage.getItem(store)) || []); } catch (e) {}
   const save = () => { try { localStorage.setItem(store, JSON.stringify([...done])); } catch (e) {} };
   const where = {};
   d.forEach(([loc, items]) => items.forEach(([no]) => (where[no] = where[no] || []).push(loc)));
+  // 照片：連結有時效，過期請回電腦重新產生 QR Code
+  const msgExpired = '照片連結已過期。請回電腦重新按「手機 QR Code」，再掃一次（勾選紀錄會保留）。';
+  const expired = () => exp && Date.now() / 1000 > exp;
+  const hhmm = exp ? new Date(exp * 1000).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+  function viewPhotos(no, list) {
+    let i = 0;
+    const box = el('div', '', 'viewer'), cap = el('div', '', 'cap'), stage = el('div', '', 'stage');
+    const show = k => {
+      i = (k + list.length) % list.length;
+      const [src, loc, time] = list[i];
+      cap.textContent = `編號 ${no}　${unit(no)}　${loc}　${time}　(${i + 1}/${list.length})`;
+      if (expired()) return stage.replaceChildren(el('p', msgExpired));
+      const img = el('img'); img.src = src; img.alt = '照片';
+      img.onerror = () => stage.replaceChildren(el('p', msgExpired));
+      stage.replaceChildren(img);
+    };
+    const btn = (text, fn, cls) => { const b = el('button', text, cls); b.type = 'button'; b.onclick = fn; return b; };
+    box.append(btn('關閉', () => box.remove(), 'x'), cap, stage);
+    if (list.length > 1) box.append(btn('‹ 上一張', () => show(i - 1)), btn('下一張 ›', () => show(i + 1)));
+    document.body.append(box); show(0);
+  }
+  function photoBtn(key, no) {
+    if (!ph[key]) return null;
+    const b = el('button', '📷', 'cam'); b.type = 'button';
+    b.onclick = e => { e.preventDefault(); e.stopPropagation(); viewPhotos(no, ph[key]); };
+    return b;
+  }
   const lists = { move: [], all: [], mail: [] };
   const views = { move: el('section'), all: el('section'), mail: el('section') };
   const names = { move: '移包裹位', all: '全區驗證', mail: '信件' };
@@ -149,6 +192,8 @@ function render({ t, d, m = [], h = {} }) {
     });
     paint();
     row.append(main.label, places);
+    const cam = photoBtn('p|' + no, no);
+    if (cam) row.append(cam);
     views.move.append(row);
     const target = () => spots.find(x => x.box.checked);
     lists.move.push({
@@ -158,7 +203,7 @@ function render({ t, d, m = [], h = {} }) {
     });
   }
 
-  function addRow(m, key, title, note, text, cross, end) {
+  function addRow(m, key, title, note, text, cross, end, photo) {
     const row = el('label');
     const box = el('input');
     box.type = 'checkbox';
@@ -173,6 +218,8 @@ function render({ t, d, m = [], h = {} }) {
       row.classList.toggle('done', box.checked);
       save(); count();
     };
+    const cam = photo && photoBtn(...photo);
+    if (cam) row.append(cam);
     views[m].append(row);
     lists[m].push({ key, box, row, text });
   }
@@ -187,10 +234,10 @@ function render({ t, d, m = [], h = {} }) {
     items.forEach(([no, n]) => {
       const others = where[no].filter(x => x !== loc);
       const name = no + (n > 1 ? ' ×' + n : '');
-      addRow('all', loc + '|' + no, name, others.length ? '另在：' + others.join('、') : '', `${loc}：${name} ${unit(no)}`, others.length > 0, unit(no));
+      addRow('all', loc + '|' + no, name, others.length ? '另在：' + others.join('、') : '', `${loc}：${name} ${unit(no)}`, others.length > 0, unit(no), ['p|' + no, no]);
     });
   });
-  m.forEach(([no, n]) => addRow('mail', 'ml|' + no, no, `${n} 件`, `${no}　${n} 件　${unit(no)}`, false, unit(no)));
+  m.forEach(([no, n]) => addRow('mail', 'ml|' + no, no, `${n} 件`, `${no}　${n} 件　${unit(no)}`, false, unit(no), ['m|' + no, no]));
   if (!m.length) views.mail.append(el('p', '沒有一般掛號或雙掛號。'));
   main.append(views.move, views.all, views.mail);
 
@@ -207,7 +254,7 @@ function render({ t, d, m = [], h = {} }) {
   tabs.forEach(t => t.onclick = () => show(t.dataset.mode));
   document.querySelector('nav').hidden = false;
 
-  $('time').textContent = '清單製表時間 ' + t;
+  $('time').textContent = '清單製表時間 ' + t + (exp ? `　照片有效至 ${hhmm}${expired() ? '（已過期）' : ''}` : '');
   document.querySelector('footer').hidden = false;
   show(mode);
   $('only').onclick = e => e.target.textContent = main.classList.toggle('hide') ? '顯示全部' : '只看未完成';
