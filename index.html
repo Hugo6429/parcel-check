@@ -26,12 +26,14 @@ button.cam.seen::after{content:'✔';margin-left:3px;font-size:14px;color:#1565c
 .viewer .cap{font-size:20px;font-weight:700}
 .viewer .vno{font-size:32px;color:#ff5252;margin:0 10px 0 6px}
 .viewer .vunit{font-size:28px;color:#0d47a1;background:#ffe066;padding:0 8px;border-radius:6px}
+.viewer .vidx{font-size:28px;color:#fff;background:#2e7d32;padding:0 10px;margin-left:8px;border-radius:6px}
+.viewer .vidx small{font-size:16px;font-weight:400;margin-left:2px}
 .viewer .vsub{margin-top:4px;font-size:15px;font-weight:400;color:#ddd}
 .viewer .stage{position:relative;flex:1;min-height:0;overflow:hidden;touch-action:pan-y pinch-zoom}
 .viewer .track{display:flex;height:100%;will-change:transform;animation:pkf .25s}
 @keyframes pkf{from{opacity:0}to{opacity:1}}
 .viewer .slide{flex:0 0 100%;display:flex;align-items:center;justify-content:center;min-width:0}
-.viewer .slide img{max-width:100%;max-height:100%;-webkit-user-drag:none;user-select:none}.viewer .slide p{margin:20px;font-size:18px;line-height:1.6}
+.viewer .slide img{max-width:100%;max-height:100%;-webkit-user-drag:none;user-select:none;touch-action:pan-y pinch-zoom}.viewer .slide p{margin:20px;font-size:18px;line-height:1.6}
 .viewer button{flex:none;padding:12px}
 .viewer .arrow{position:absolute;top:50%;margin-top:-34px;width:50px;height:68px;padding:0;border:2px solid #fff;border-radius:10px;background:rgba(0,0,0,.55);color:#fff;font-size:40px;line-height:60px}
 .viewer .arrow.left{left:4px}.viewer .arrow.right{right:4px}.viewer .arrow:disabled{opacity:.2}
@@ -75,7 +77,7 @@ try {
     const [sid, fid] = raw.slice(2).split('.');
     const res = await fetch(`https://script.google.com/macros/s/${sid}/exec?id=${encodeURIComponent(fid)}`);
     const text = (await res.text()).trim();
-    if (!res.ok || text.startsWith('ERR')) return main.replaceChildren(el('p', '清單已過期或不存在，請回電腦重新按「手機 QR Code」，再掃一次。'), el('p', '網頁版本 2.7'));
+    if (!res.ok || text.startsWith('ERR')) return main.replaceChildren(el('p', '清單已過期或不存在，請回電腦重新按「手機 QR Code」，再掃一次。'), el('p', '網頁版本 2.8'));
     raw = '!' + text;
   }
   const bin = atob(raw.replace(/^[~!]/, '').replace(/-/g, '+').replace(/_/g, '/'));
@@ -172,7 +174,7 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
   // 照片檢視：左右滑（或點方框箭頭）切換同編號的照片；下方按鈕換上一個／下一個編號，背景清單同步移動
   function viewPhotos(startBtn) {
     const cams = [...main.querySelectorAll('section:not([hidden]) button.cam')]; // 目前分頁、依畫面順序
-    let ci = Math.max(0, cams.indexOf(startBtn)), pi = 0, list = [], no = '', track = null;
+    let ci = Math.max(0, cams.indexOf(startBtn)), pi = 0, list = [], no = '', track = null, z = { s: 1, tx: 0, ty: 0 };
     const box = el('div', '', 'viewer'), cap = el('div', '', 'cap'), stage = el('div', '', 'stage');
     const btn = (text, fn, cls) => { const x = el('button', text, cls); x.type = 'button'; x.onclick = fn; return x; };
     const prev = btn('‹', () => photo(pi - 1), 'arrow left'), next = btn('›', () => photo(pi + 1), 'arrow right');
@@ -181,7 +183,34 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
     const width = () => stage.clientWidth || 1;
 
     // 每張照片一格，排成一列；切換時整列平移（手指拖曳時跟著動）
+    // 雙擊照片：以點擊處為中心放大一倍；再雙擊還原。放大時單指拖曳為平移
+    const curImg = () => track && track.children[pi] && track.children[pi].querySelector('img');
+    function applyZoom(animate) {
+      const img = curImg();
+      if (!img) return;
+      img.style.transition = animate ? 'transform .25s ease-out' : 'none';
+      img.style.transformOrigin = '0 0';
+      img.style.transform = `translate(${z.tx}px,${z.ty}px) scale(${z.s})`;
+    }
+    function resetZoom(animate) { if (z.s > 1) { z = { s: 1, tx: 0, ty: 0 }; applyZoom(animate); } }
+    function clampZoom() { // 放大後的照片不要被拖出畫面；比畫面小就置中
+      const sr = stage.getBoundingClientRect(), r = z.base;
+      const fit = (size, base, lo, hi, t) => size >= hi - lo ? Math.min(lo - base, Math.max(hi - size - base, t)) : (lo + hi) / 2 - size / 2 - base;
+      z.tx = fit(r.width * z.s, r.left, sr.left, sr.right, z.tx);
+      z.ty = fit(r.height * z.s, r.top, sr.top, sr.bottom, z.ty);
+    }
+    function toggleZoom(px, py) {
+      const img = curImg();
+      if (!img || expired()) return;
+      if (z.s > 1) return resetZoom(true);
+      const r = img.getBoundingClientRect();
+      if (px < r.left || px > r.right || py < r.top || py > r.bottom) return; // 要點在照片上
+      z = { s: 2, base: r, tx: -(px - r.left), ty: -(py - r.top) }; // 點擊的位置維持不動
+      clampZoom(); applyZoom(true);
+    }
+
     function build() {
+      z = { s: 1, tx: 0, ty: 0 };
       track = el('div', '', 'track');
       list.forEach(([src]) => {
         const slide = el('div', '', 'slide');
@@ -197,10 +226,13 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
     }
     function photo(k, animate = true) {
       if (k < 0 || k >= list.length) return; // 第一張不能再往前、最後一張不能再往後
+      resetZoom(false);
       pi = k;
       const [, loc, time] = list[pi];
+      const idx = el('b', String(pi + 1), 'vidx');
+      idx.append(el('small', '/' + list.length));
       cap.replaceChildren('編號 ', el('b', no, 'vno'), el('b', unit(no), 'vunit'),
-        el('div', `${loc}　${time}　(${pi + 1}/${list.length})`, 'vsub'));
+        ...(list.length > 1 ? [idx] : []), el('div', `${loc}　${time}`, 'vsub'));
       prev.hidden = next.hidden = list.length < 2;
       prev.disabled = pi === 0; next.disabled = pi === list.length - 1;
       track.style.transition = animate ? 'transform .3s cubic-bezier(.22,.8,.3,1)' : 'none';
@@ -224,16 +256,21 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
     }
 
     // 手指拖曳：照片跟著手指移動，放開後依距離或速度滑到下一張，或彈回原位；到頭時有阻尼感
-    let x0 = null, y0 = 0, t0 = 0, drag = false;
-    const zoomed = () => window.visualViewport && visualViewport.scale > 1.05;
+    let x0 = null, y0 = 0, lx = 0, ly = 0, t0 = 0, drag = false, moved = false, lastTap = null;
+    const pinched = () => window.visualViewport && visualViewport.scale > 1.05; // 瀏覽器雙指放大中
     stage.addEventListener('touchstart', e => {
-      if (e.touches.length !== 1 || zoomed()) { x0 = null; return; }
-      x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; t0 = Date.now(); drag = false;
+      if (e.touches.length !== 1 || pinched()) { x0 = null; return; }
+      x0 = lx = e.touches[0].clientX; y0 = ly = e.touches[0].clientY; t0 = Date.now(); drag = moved = false;
     }, { passive: true });
     stage.addEventListener('touchmove', e => {
       if (x0 === null) return;
-      if (e.touches.length !== 1 || zoomed()) { x0 = null; if (drag) photo(pi); return; }
-      const dx = e.touches[0].clientX - x0, dy = e.touches[0].clientY - y0;
+      if (e.touches.length !== 1 || pinched()) { x0 = null; if (drag) photo(pi); return; }
+      const cx = e.touches[0].clientX, cy = e.touches[0].clientY, dx = cx - x0, dy = cy - y0;
+      if (Math.abs(dx) > 10 || Math.abs(dy) > 10) moved = true;
+      if (z.s > 1) { // 放大中：拖曳＝平移照片
+        z.tx += cx - lx; z.ty += cy - ly; lx = cx; ly = cy;
+        clampZoom(); applyZoom(false); return;
+      }
       if (!drag) {
         if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.2) { drag = true; track.style.transition = 'none'; }
         else return;
@@ -241,15 +278,23 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
       const edge = (pi === 0 && dx > 0) || (pi === list.length - 1 && dx < 0);
       track.style.transform = `translateX(${-pi * width() + (edge ? dx / 3 : dx)}px)`;
     }, { passive: true });
-    const release = e => {
-      if (x0 === null || !drag) { x0 = null; return; }
-      const dx = e.changedTouches[0].clientX - x0, fast = Math.abs(dx) / Math.max(1, Date.now() - t0) > 0.4;
+    stage.addEventListener('touchend', e => {
+      if (x0 === null) return;
+      const t = e.changedTouches[0];
+      if (!drag) { // 沒有拖曳：視為點擊，兩次點擊間隔短就是雙擊
+        const now = Date.now();
+        if (!moved) {
+          if (lastTap && now - lastTap.t < 300 && Math.hypot(t.clientX - lastTap.x, t.clientY - lastTap.y) < 40) { lastTap = null; toggleZoom(t.clientX, t.clientY); }
+          else lastTap = { t: now, x: t.clientX, y: t.clientY };
+        }
+        x0 = null; return;
+      }
+      const dx = t.clientX - x0, fast = Math.abs(dx) / Math.max(1, Date.now() - t0) > 0.4;
       x0 = null; drag = false;
       const go = Math.abs(dx) > width() * 0.2 || (Math.abs(dx) > 30 && fast);
       const target = pi + (dx < 0 ? 1 : -1);
       photo(go && target >= 0 && target < list.length ? target : pi);
-    };
-    stage.addEventListener('touchend', release);
+    });
     stage.addEventListener('touchcancel', () => { if (drag) photo(pi); x0 = null; drag = false; });
 
     const jumps = el('div', '', 'jumps'); jumps.append(jPrev, jNext);
