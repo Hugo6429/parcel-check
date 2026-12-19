@@ -22,10 +22,18 @@ label .cam{margin-left:8px}
 button.cam.seen{border:3px solid #1565c0;background:#cfe8ff}
 button.cam.seen::after{content:'✔';margin-left:3px;font-size:14px;color:#1565c0}
 .viewer{position:fixed;top:0;right:0;bottom:0;left:0;z-index:20;display:flex;flex-direction:column;gap:8px;padding:10px;background:#000;color:#fff}
-.viewer .cap{font-size:16px;font-weight:700}.viewer .x{align-self:flex-end;flex:none}
-.viewer .stage{flex:1;display:flex;align-items:center;justify-content:center;min-height:0}
+.viewer .x{align-self:flex-end;flex:none}
+.viewer .cap{font-size:20px;font-weight:700}
+.viewer .vno{font-size:32px;color:#ff5252;margin:0 10px 0 6px}
+.viewer .vunit{font-size:28px;color:#0d47a1;background:#ffe066;padding:0 8px;border-radius:6px}
+.viewer .vsub{margin-top:4px;font-size:15px;font-weight:400;color:#ddd}
+.viewer .stage{position:relative;flex:1;display:flex;align-items:center;justify-content:center;min-height:0}
 .viewer .stage img{max-width:100%;max-height:100%}.viewer .stage p{margin:20px;font-size:18px;line-height:1.6}
 .viewer button{flex:none;padding:12px}
+.viewer .arrow{position:absolute;top:50%;margin-top:-34px;width:50px;height:68px;padding:0;border:2px solid #fff;border-radius:10px;background:rgba(0,0,0,.55);color:#fff;font-size:40px;line-height:60px}
+.viewer .arrow.left{left:4px}.viewer .arrow.right{right:4px}.viewer .arrow:disabled{opacity:.2}
+.viewer .jumps{display:flex;gap:8px}.viewer .jumps button{flex:1;font-size:17px}.viewer .jumps button:disabled{opacity:.35}
+.focus{outline:4px solid #1565c0;outline-offset:-2px}
 label small.unit{margin-left:0;min-width:64px}
 label span+small.unit{margin-left:auto}
 em{font-style:normal;font-weight:700;color:#c62828}
@@ -64,7 +72,7 @@ try {
     const [sid, fid] = raw.slice(2).split('.');
     const res = await fetch(`https://script.google.com/macros/s/${sid}/exec?id=${encodeURIComponent(fid)}`);
     const text = (await res.text()).trim();
-    if (!res.ok || text.startsWith('ERR')) return main.replaceChildren(el('p', '清單已過期或不存在，請回電腦重新按「手機 QR Code」，再掃一次。'), el('p', '網頁版本 2.4'));
+    if (!res.ok || text.startsWith('ERR')) return main.replaceChildren(el('p', '清單已過期或不存在，請回電腦重新按「手機 QR Code」，再掃一次。'), el('p', '網頁版本 2.6'));
     raw = '!' + text;
   }
   const bin = atob(raw.replace(/^[~!]/, '').replace(/-/g, '+').replace(/_/g, '/'));
@@ -113,25 +121,39 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
     return s;
   };
   const unit = no => typeof h[no] === 'number' ? Math.floor(h[no] / 100) + '#' + String(h[no] % 100).padStart(2, '0') : h[no] || '';
-  // 用清單內容當紀錄代號：重新掃描同一份清單，勾選紀錄會保留
-  const hash = s => { let x = 5381; for (const c of s) x = ((x << 5) + x + c.charCodeAt(0)) | 0; return (x >>> 0).toString(36); };
-  const store = 'pk-r-' + hash(JSON.stringify({ d, m }));
-  // 勾選與看過照片的紀錄只保留 12 小時（從這一輪開始核對起算），過了自動重新開始
-  const KEEP = 12 * 3600 * 1000;
-  try { // 清掉已過期的舊紀錄與舊格式的紀錄
+  // 勾選與看過照片的紀錄保留 12 小時（從這一輪開始核對起算），過了自動重新開始。
+  // 逐件記錄：清單新增或領走後，沒變動的仍保留勾選；新增的件是未勾選。
+  // 每件都附「指紋」（件數、照片檔名），同位置同編號換成另一件包裹時，會自動取消勾選。
+  const store = 'pk-r-day', KEEP = 12 * 3600 * 1000;
+  const cnt = {}, mcnt = Object.fromEntries(m);
+  d.forEach(([loc, items]) => items.forEach(([no, n]) => {
+    cnt[loc + '|' + no] = n;
+    (cnt['*' + no] = cnt['*' + no] || []).push(loc + n);
+  }));
+  const photoNames = (k, loc) => (ph[k] || []).filter(p => !loc || p[1] === loc).map(p => p[0].split('?')[0]).sort().join(',');
+  const fp = k => {
+    const [a, b] = k.split('|');
+    if (a === 'mv' || a === 'to') return (cnt['*' + b] || []).join() + photoNames('p|' + b);
+    if (a === 'ml') return mcnt[b] + ':' + photoNames('m|' + b);
+    if (a === 'p' || a === 'm') return photoNames(k);
+    return cnt[k] + ':' + photoNames('p|' + b, a);
+  };
+  const mk = obj => ({ has: k => obj[k] === fp(k), add: k => { obj[k] = fp(k); }, delete: k => { delete obj[k]; }, obj });
+  try { // 清掉已過期與舊格式的紀錄
     Object.keys(localStorage).forEach(k => {
       if (/^pk-[0-9a-z]+(-seen)?$/.test(k) && k !== 'pk-secret') return localStorage.removeItem(k);
       if (!k.startsWith('pk-r-')) return;
       const r = JSON.parse(localStorage.getItem(k) || 'null');
-      if (!r || Date.now() - r.s > KEEP) localStorage.removeItem(k);
+      if (!r || k !== store || Date.now() - r.s > KEEP) localStorage.removeItem(k);
     });
   } catch (e) {}
-  let start = Date.now(), done = new Set(), seen = new Set();
+  let start = Date.now(), dd = {}, vv = {};
   try {
     const r = JSON.parse(localStorage.getItem(store) || 'null');
-    if (r && Date.now() - r.s <= KEEP) { start = r.s; done = new Set(r.d); seen = new Set(r.v); }
+    if (r && Date.now() - r.s <= KEEP) { start = r.s; dd = r.d || {}; vv = r.v || {}; }
   } catch (e) {}
-  const save = () => { try { localStorage.setItem(store, JSON.stringify({ s: start, d: [...done], v: [...seen] })); } catch (e) {} };
+  const done = mk(dd), seen = mk(vv);
+  const save = () => { try { localStorage.setItem(store, JSON.stringify({ s: start, d: dd, v: vv })); } catch (e) {} };
   save();
   const where = {};
   d.forEach(([loc, items]) => items.forEach(([no]) => (where[no] = where[no] || []).push(loc)));
@@ -139,35 +161,67 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
   const msgExpired = '照片連結已過期。請回電腦重新按「手機 QR Code」，再掃一次（勾選紀錄會保留）。';
   const expired = () => exp && Date.now() / 1000 > exp;
   const hhmm = exp ? new Date(exp * 1000).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
-  function viewPhotos(no, list) {
-    let i = 0;
-    const box = el('div', '', 'viewer'), cap = el('div', '', 'cap'), stage = el('div', '', 'stage');
-    const show = k => {
-      i = (k + list.length) % list.length;
-      const [src, loc, time] = list[i];
-      cap.textContent = `編號 ${no}　${unit(no)}　${loc}　${time}　(${i + 1}/${list.length})`;
-      if (expired()) return stage.replaceChildren(el('p', msgExpired));
-      const img = el('img'); img.src = src; img.alt = '照片';
-      img.onerror = () => stage.replaceChildren(el('p', msgExpired));
-      stage.replaceChildren(img);
-    };
-    const btn = (text, fn, cls) => { const b = el('button', text, cls); b.type = 'button'; b.onclick = fn; return b; };
-    box.append(btn('關閉', () => box.remove(), 'x'), cap, stage);
-    if (list.length > 1) box.append(btn('‹ 上一張', () => show(i - 1)), btn('下一張 ›', () => show(i + 1)));
-    document.body.append(box); show(0);
+  // 看過就標示：同編號的按鈕一起加框
+  function markSeen(key) {
+    seen.add(key); save();
+    document.querySelectorAll(`button.cam[data-pk="${key}"]`).forEach(x => x.classList.add('seen'));
   }
-  function photoBtn(key, no) {
+  // 照片檢視：左右滑（或點方框箭頭）切換同編號的照片；下方按鈕換上一個／下一個編號，背景清單同步移動
+  function viewPhotos(startBtn) {
+    const cams = [...main.querySelectorAll('section:not([hidden]) button.cam')]; // 目前分頁、依畫面順序
+    let ci = Math.max(0, cams.indexOf(startBtn)), pi = 0, list = [], no = '';
+    const box = el('div', '', 'viewer'), cap = el('div', '', 'cap'), stage = el('div', '', 'stage');
+    const btn = (text, fn, cls) => { const x = el('button', text, cls); x.type = 'button'; x.onclick = fn; return x; };
+    const prev = btn('‹', () => photo(pi - 1), 'arrow left'), next = btn('›', () => photo(pi + 1), 'arrow right');
+    const jPrev = btn('', () => item(ci - 1)), jNext = btn('', () => item(ci + 1));
+    const close = () => { box.remove(); main.querySelectorAll('.focus').forEach(x => x.classList.remove('focus')); };
+
+    function photo(k) {
+      if (k < 0 || k >= list.length) return; // 第一張不能再往前、最後一張不能再往後
+      pi = k;
+      const [src, loc, time] = list[pi];
+      cap.replaceChildren('編號 ', el('b', no, 'vno'), el('b', unit(no), 'vunit'),
+        el('div', `${loc}　${time}　(${pi + 1}/${list.length})`, 'vsub'));
+      prev.hidden = next.hidden = list.length < 2;
+      prev.disabled = pi === 0; next.disabled = pi === list.length - 1;
+      const img = el('img'); img.src = src; img.alt = '照片';
+      img.onerror = () => stage.replaceChildren(el('p', msgExpired), prev, next);
+      stage.replaceChildren(expired() ? el('p', msgExpired) : img, prev, next);
+    }
+    function item(k) {
+      if (k < 0 || k >= cams.length) return;
+      ci = k;
+      const cam = cams[ci];
+      no = cam.dataset.no; list = ph[cam.dataset.pk];
+      markSeen(cam.dataset.pk);
+      main.querySelectorAll('.focus').forEach(x => x.classList.remove('focus')); // 背景清單連動
+      const row = cam.closest('.mv, label');
+      row.classList.add('focus'); row.scrollIntoView({ block: 'center' });
+      jPrev.disabled = ci === 0; jNext.disabled = ci === cams.length - 1;
+      jPrev.textContent = ci > 0 ? `‹ 上一個 ${cams[ci - 1].dataset.no}` : '‹ 上一個';
+      jNext.textContent = ci < cams.length - 1 ? `下一個 ${cams[ci + 1].dataset.no} ›` : '下一個 ›';
+      const at = list.findIndex(x => x[1] === cam.dataset.loc); // 從這個位置的那張開始
+      photo(at < 0 ? 0 : at);
+    }
+
+    let x0 = null, y0 = 0; // 左滑看下一張、右滑回上一張
+    stage.addEventListener('touchstart', e => { x0 = e.touches.length === 1 ? e.touches[0].clientX : null; y0 = e.touches[0].clientY; }, { passive: true });
+    stage.addEventListener('touchend', e => {
+      if (x0 === null || (window.visualViewport && visualViewport.scale > 1.05)) return; // 放大檢視時不切換
+      const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0;
+      x0 = null;
+      if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) photo(pi + (dx < 0 ? 1 : -1));
+    });
+    const jumps = el('div', '', 'jumps'); jumps.append(jPrev, jNext);
+    box.append(btn('關閉', close, 'x'), cap, stage, jumps);
+    document.body.append(box); item(ci);
+  }
+  function photoBtn(key, no, loc) {
     if (!ph[key]) return null;
     const b = el('button', '📷', 'cam'); b.type = 'button';
-    b.dataset.pk = key;
+    b.dataset.pk = key; b.dataset.no = no; b.dataset.loc = loc || '';
     if (seen.has(key)) b.classList.add('seen');
-    b.onclick = e => {
-      e.preventDefault(); e.stopPropagation();
-      viewPhotos(no, ph[key]);
-      seen.add(key); // 看過的照片按鈕加框，同編號的一起標示
-      save();
-      document.querySelectorAll(`button.cam[data-pk="${key}"]`).forEach(x => x.classList.add('seen'));
-    };
+    b.onclick = e => { e.preventDefault(); e.stopPropagation(); viewPhotos(b); };
     return b;
   }
   const lists = { move: [], all: [], mail: [] };
@@ -258,7 +312,7 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
     items.forEach(([no, n]) => {
       const others = where[no].filter(x => x !== loc);
       const name = no + (n > 1 ? ' ×' + n : '');
-      addRow('all', loc + '|' + no, name, others.length ? '另在：' + others.join('、') : '', `${loc}：${name} ${unit(no)}`, others.length > 0, unit(no), ['p|' + no, no]);
+      addRow('all', loc + '|' + no, name, others.length ? '另在：' + others.join('、') : '', `${loc}：${name} ${unit(no)}`, others.length > 0, unit(no), ['p|' + no, no, loc]);
     });
   });
   m.forEach(([no, n]) => addRow('mail', 'ml|' + no, no, `${n} 件`, `${no}　${n} 件　${unit(no)}`, false, unit(no), ['m|' + no, no]));
