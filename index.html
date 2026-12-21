@@ -22,12 +22,12 @@ button.cam{flex:none;padding:6px 12px;font-size:20px;background:#fff}
 label .cam{margin-left:8px}
 button.cam.seen{border:3px solid #1565c0;background:#cfe8ff}
 button.cam.seen::after{content:'✔';margin-left:3px;font-size:14px;color:#1565c0}
-button.cam.ocr-ok{border:3px solid #2e7d32;background:#d4f5d4}
-button.cam.ocr-ok::after{content:'✔';margin-left:3px;font-size:14px;color:#2e7d32}
 button.cam.ocr-warn{border:3px solid #ef6c00;background:#ffe0b2}
 button.cam.ocr-warn::after{content:'⚠';margin-left:3px;font-size:14px;color:#e65100}
 button.cam.ocr-bad{border:3px solid #c62828;background:#ffcdd2}
 button.cam.ocr-bad::after{content:'✖';margin-left:3px;font-size:14px;color:#c62828}
+button.cam.ocr-ok{border:3px solid #2e7d32;background:#c8f2c8}
+button.cam.ocr-ok::after{content:'✔';margin-left:3px;font-size:14px;color:#1b5e20}
 .viewer{position:fixed;top:0;right:0;bottom:0;left:0;z-index:20;display:flex;flex-direction:column;gap:6px;padding:10px;background:#000;color:#fff}
 .viewer .topbar{display:flex;align-items:center;gap:8px}
 .viewer .topbar .chk{flex:1;padding:10px 12px;font-size:17px;font-weight:700;background:#263238;color:#fff;border:2px solid #90a4ae}
@@ -82,7 +82,7 @@ p{margin:20px 14px}
 <button id="reset">全部清除</button>
 </footer>
 <script>
-const VER = '4.0';
+const VER = '4.2';
 const main = document.querySelector('main');
 const $ = id => document.getElementById(id);
 const el = (tag, text, cls) => { const n = document.createElement(tag); n.textContent = text || ''; if (cls) n.className = cls; return n; };
@@ -144,16 +144,16 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
     return s;
   };
   const unit = no => typeof h[no] === 'number' ? Math.floor(h[no] / 100) + '#' + String(h[no] % 100).padStart(2, '0') : h[no] || '';
-  // 勾選與看過照片的紀錄保留 12 小時（從這一輪開始核對起算），過了自動重新開始。
-  // 逐件記錄：清單新增或領走後，沒變動的仍保留勾選；新增的件是未勾選。
-  // 每件都附「指紋」（件數、照片檔名），同位置同編號換成另一件包裹時，會自動取消勾選。
+  // 勾選、看過照片、人工確認門牌與 OCR 狀態保留 12 小時，過了自動重新開始。
+  // 逐件記錄：清單新增或領走後，沒變動的仍保留；同位置同編號換成另一件包裹時，自動取消。
   const store = 'pk-r-day', KEEP = 12 * 3600 * 1000;
   const cnt = {}, mcnt = Object.fromEntries(m);
   d.forEach(([loc, items]) => items.forEach(([no, n]) => {
     cnt[loc + '|' + no] = n;
     (cnt['*' + no] = cnt['*' + no] || []).push(loc + n);
   }));
-  const photoNames = (k, loc) => (ph[k] || []).filter(p => !loc || p[1] === loc).map(p => p[0].split('?')[0]).sort().join(',');
+  const photoBase = src => String(src).split('?')[0];
+  const photoNames = (k, loc) => (ph[k] || []).filter(p => !loc || p[1] === loc).map(p => photoBase(p[0])).sort().join(',');
   const fp = k => {
     const [a, b] = k.split('|');
     if (a === 'mv' || a === 'to') return (cnt['*' + b] || []).join() + photoNames('p|' + b);
@@ -170,24 +170,28 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
       if (!r || k !== store || Date.now() - r.s > KEEP) localStorage.removeItem(k);
     });
   } catch (e) {}
-  let start = Date.now(), dd = {}, vv = {};
+  let start = Date.now(), dd = {}, vv = {}, oo = {}, om = {};
   try {
     const r = JSON.parse(localStorage.getItem(store) || 'null');
-    if (r && Date.now() - r.s <= KEEP) { start = r.s; dd = r.d || {}; vv = r.v || {}; }
+    if (r && Date.now() - r.s <= KEEP) {
+      start = r.s; dd = r.d || {}; vv = r.v || {}; oo = r.o || {}; om = r.om || {};
+    }
   } catch (e) {}
-  const done = mk(dd), seen = mk(vv);
-  const save = () => { try { localStorage.setItem(store, JSON.stringify({ s: start, d: dd, v: vv })); } catch (e) {} };
+  // done=主清單完成勾選；seen=照片看過（藍）；verified=人工確認門牌正確（綠，最高優先權）；om=每張圖的 OCR 結果
+  const done = mk(dd), seen = mk(vv), verified = mk(oo);
+  const save = () => { try { localStorage.setItem(store, JSON.stringify({ s: start, d: dd, v: vv, o: oo, om })); } catch (e) {} };
   save();
   const where = {};
   d.forEach(([loc, items]) => items.forEach(([no]) => (where[no] = where[no] || []).push(loc)));
   // 照片：連結有時效，過期請回電腦重新產生 QR Code
-  const msgExpired = '照片連結已過期。請回電腦重新按「手機 QR Code」，再掃一次（勾選紀錄會保留）。';
+  const msgExpired = '照片連結已過期。請回電腦重新按「手機 QR Code」，再掃一次（勾選與確認紀錄會保留）。';
   const expired = () => exp && Date.now() / 1000 > exp;
   const hhmm = exp ? new Date(exp * 1000).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
 
   // ── 地址辨識（支援手動旋轉、放大局部裁切、快取圖片與安全中止） ──
   const OCR_CDN = 'https://cdn.jsdelivr.net/npm/';
-  const ocrCache = new Map();  // 照片網址 → 最新辨識結果
+  const ocrCache = new Map();  // 照片檔名（不含時效參數）→ 最新辨識結果
+  Object.entries(om).forEach(([k, v]) => { if (v && v.s) ocrCache.set(k, v); });
   const blobCache = new Map(); // 照片網址 → 已下載的 Blob（重試不重複抓圖）
   let ocrReady = null, ocrProgress = () => {}, ocrTry = () => {}, ocrRunId = 0;
   let ocrQueue = Promise.resolve(); // 避免多個 recognize 同時搶同一個 Worker
@@ -426,23 +430,35 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
     return { raw, res };
   }
 
-  // 把該編號底下的 OCR 狀態同步回主清單按鈕與列標記（bad > warn > ok）
-  function paintOcrBadge(pk) {
+  // 計算相機按鈕狀態：人工確認無誤（綠，最高優先）> OCR 結果（紅 > 橘 > 綠）> 已看過（藍）
+  function camState(pk) {
+    if (verified.has(pk)) return 'ocr-ok';
     const photos = ph[pk] || [];
-    const states = photos.map(p => ocrCache.get(p[0])?.s).filter(Boolean);
-    const cls = states.includes('bad') ? 'ocr-bad' : states.includes('warn') ? 'ocr-warn' : states.includes('ok') ? 'ocr-ok' : '';
-    document.querySelectorAll(`button.cam[data-pk="${pk}"]`).forEach(b => {
-      b.classList.remove('ocr-ok', 'ocr-warn', 'ocr-bad');
-      if (cls) b.classList.add(cls);
-      const row = b.closest('.mv, label');
-      if (row) row.classList.toggle('row-bad', cls === 'ocr-bad');
-    });
+    const states = photos.map(p => ocrCache.get(photoBase(p[0]))?.s).filter(Boolean);
+    if (states.includes('bad')) return 'ocr-bad';
+    if (states.includes('warn')) return 'ocr-warn';
+    if (states.includes('ok')) return 'ocr-ok';
+    return '';
   }
 
-  // 看過就標示：同編號的按鈕一起加框
+  function applyCamStyle(btn, pk) {
+    const cls = camState(pk);
+    btn.classList.toggle('seen', seen.has(pk));
+    btn.classList.remove('ocr-ok', 'ocr-warn', 'ocr-bad');
+    if (cls) btn.classList.add(cls);
+    const row = btn.closest('.mv, label');
+    if (row) row.classList.toggle('row-bad', cls === 'ocr-bad');
+  }
+
+  // 同步更新所有分頁中同一編號的相機按鈕顏色與列警示
+  function paintCam(pk) {
+    document.querySelectorAll(`button.cam[data-pk="${pk}"]`).forEach(b => applyCamStyle(b, pk));
+  }
+
+  // 看過就標示：同編號的按鈕一起更新
   function markSeen(key) {
     seen.add(key); save();
-    document.querySelectorAll(`button.cam[data-pk="${key}"]`).forEach(x => x.classList.add('seen'));
+    paintCam(key);
   }
 
   const lists = { move: [], all: [], mail: [] };
@@ -451,12 +467,12 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
   const doneVerb = () => mode === 'move' ? '已移好' : mode === 'mail' ? '已完成' : '已核對';
   let mode = 'move';
 
-  // 照片檢視：左右滑切換同編號照片、雙擊／雙指放大平移、手動旋轉 90°、相簿內直接打勾、放大裁切 OCR
+  // 照片檢視：左右滑切換同編號照片、雙擊／雙指放大平移、手動旋轉 90°、人工確認門牌變綠（不勾主清單）、放大裁切 OCR
   function viewPhotos(startBtn) {
     const onlyUnfinished = main.classList.contains('hide');
     const cams = [...main.querySelectorAll('section:not([hidden]) button.cam')]
       .filter(b => !onlyUnfinished || b === startBtn || !b.closest('.done'));
-    let ci = Math.max(0, cams.indexOf(startBtn)), pi = 0, list = [], no = '', curPk = '', curBox = null;
+    let ci = Math.max(0, cams.indexOf(startBtn)), pi = 0, list = [], no = '', curPk = '';
     let track = null, rot = 0, z = { s: 1, tx: 0, ty: 0 };
 
     const box = el('div', '', 'viewer'), cap = el('div', '', 'cap'), stage = el('div', '', 'stage');
@@ -464,18 +480,20 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
     const prev = btn('‹', () => photo(pi - 1), 'arrow left'), next = btn('›', () => photo(pi + 1), 'arrow right');
     const jPrev = btn('', () => item(ci - 1)), jNext = btn('', () => item(ci + 1));
 
-    // 頂部工具列：相簿內直接標記完成 + 關閉
+    // 頂部工具列：只把相機圖示變綠（最高優先權，蓋過 OCR 不一致／部分），絕不勾選主清單項目
     const topbar = el('div', '', 'topbar');
     const chkBtn = btn('', () => {
-      if (!curBox) return;
-      curBox.checked = !curBox.checked;
-      curBox.dispatchEvent(new Event('change'));
+      if (!curPk) return;
+      verified.has(curPk) ? verified.delete(curPk) : verified.add(curPk);
+      save();
+      paintCam(curPk);
       syncChkBtn();
+      showOcr();
     }, 'chk');
     function syncChkBtn() {
-      const on = Boolean(curBox && curBox.checked);
+      const on = Boolean(curPk && verified.has(curPk));
       chkBtn.classList.toggle('on', on);
-      chkBtn.textContent = on ? `✔ ${doneVerb()}（點此取消）` : `☐ 標記${doneVerb()}`;
+      chkBtn.textContent = on ? '✔ 照片已確認無誤（綠・點此取消）' : '☐ 確認門牌無誤（相機變綠）';
     }
 
     // 地址辨識列：辨識（放大時自動切局部裁切）＋ 轉 90° ＋ 結果徽章（點可看原文）
@@ -484,7 +502,7 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
 
     const ocrBtn = btn('辨識地址', async () => {
       if (!list[pi]) return;
-      const src = list[pi][0], pk = curPk, unitText = unit(no);
+      const src = list[pi][0], pKey = photoBase(src), pk = curPk, unitText = unit(no);
       if (expired()) return out(msgExpired, 'none');
       const runId = ++ocrRunId;
       const crop = z.s > 1 ? getVisibleCrop() : null;
@@ -501,9 +519,14 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
       try {
         const result = await readLabel(src, unitText, rot, crop, runId);
         if (!result || runId !== ocrRunId) return;
-        ocrCache.set(src, { ...result.res, unit: unitText, raw: result.raw, cropped: Boolean(crop) });
-        paintOcrBadge(pk);
-        if (list[pi] && list[pi][0] === src) showOcr();
+        const rec = { ...result.res, unit: unitText, raw: result.raw, cropped: Boolean(crop) };
+        ocrCache.set(pKey, rec);
+        if (rec.s !== 'none') {
+          om[pKey] = { s: rec.s, found: rec.found, unit: rec.unit, cropped: rec.cropped };
+          save();
+        }
+        paintCam(pk);
+        if (list[pi] && photoBase(list[pi][0]) === pKey) showOcr();
       } catch (e) {
         if (runId === ocrRunId) out(e.message, 'none');
       } finally {
@@ -519,20 +542,23 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
     }, 'rotbtn');
 
     ocrOut.onclick = () => {
-      const r = list[pi] && ocrCache.get(list[pi][0]);
-      if (r) alert(r.raw || '(沒有讀到文字)');
+      const r = list[pi] && ocrCache.get(photoBase(list[pi][0]));
+      if (r) alert(r.raw || '(此筆為已儲存的辨識結果，若要看原文請按重新辨識)');
     };
     ocrBox.append(ocrBtn, rotBtn, ocrOut);
 
     function updateOcrBtnText() {
-      const r = list[pi] && ocrCache.get(list[pi][0]);
+      const r = list[pi] && ocrCache.get(photoBase(list[pi][0]));
       if (z.s > 1) ocrBtn.textContent = '辨識放大區';
       else ocrBtn.textContent = r ? '重新辨識' : '辨識地址';
     }
     function showOcr() {
-      const r = list[pi] && ocrCache.get(list[pi][0]);
+      const r = list[pi] && ocrCache.get(photoBase(list[pi][0]));
+      const manualOk = Boolean(curPk && verified.has(curPk));
       updateOcrBtnText();
-      if (!r) return out('');
+      if (!r) {
+        return manualOk ? out('✔ 人工已確認無誤（相機已變綠）', 'ok') : out('');
+      }
       const tag = r.cropped ? '[局部] ' : '';
       const label = {
         ok: `${tag}✔ 一致　讀到 ${r.found}`,
@@ -540,7 +566,11 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
         warn: `${tag}⚠ 提示　${r.found}`,
         none: `${tag}？ 讀不到，可雙擊放大地址後再按辨識`
       }[r.s];
-      out(label, r.s);
+      if (manualOk && r.s !== 'ok') {
+        out(`✔ 人工已確認（覆蓋：${label}）`, 'ok');
+      } else {
+        out(label, r.s);
+      }
     }
 
     let closed = false;
@@ -662,7 +692,6 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
       markSeen(curPk);
       main.querySelectorAll('.focus').forEach(x => x.classList.remove('focus'));
       const row = cam.closest('.mv, label');
-      curBox = row ? row.querySelector('input[type="checkbox"]') : null;
       syncChkBtn();
       if (row) { row.classList.add('focus'); row.scrollIntoView({ block: 'center' }); }
       jPrev.disabled = ci === 0; jNext.disabled = ci === cams.length - 1;
@@ -755,7 +784,6 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
     if (!ph[key]) return null;
     const b = el('button', '📷', 'cam'); b.type = 'button';
     b.dataset.pk = key; b.dataset.no = no; b.dataset.loc = loc || '';
-    if (seen.has(key)) b.classList.add('seen');
     b.onclick = e => { e.preventDefault(); e.stopPropagation(); viewPhotos(b); };
     return b;
   }
@@ -804,7 +832,7 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
     paint();
     row.append(mainChk.label, places);
     const cam = photoBtn('p|' + no, no);
-    if (cam) row.append(cam);
+    if (cam) { row.append(cam); applyCamStyle(cam, 'p|' + no); }
     views.move.append(row);
     const target = () => spots.find(x => x.box.checked);
     lists.move.push({
@@ -834,7 +862,7 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
       save(); count();
     };
     const cam = photo && photoBtn(...photo);
-    if (cam) row.append(cam);
+    if (cam) { row.append(cam); applyCamStyle(cam, photo[0]); }
     views[m].append(row);
     lists[m].push({ key, box, row, text });
   }
@@ -888,9 +916,26 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
     catch (e) { prompt('請長按複製', text); }
   };
   $('reset').onclick = () => {
-    if (!confirm('確定清除目前這份清單的勾選？')) return;
-    lists[mode].forEach(x => done.delete(x.key)); save();
-    lists[mode].forEach(x => { x.box.checked = false; x.row.classList.remove('done'); if (x.clear) x.clear(); });
+    if (!confirm(`確定清除「${names[mode]}」頁面的所有勾選與相機狀態？（含已看過、人工確認、辨識結果）`)) return;
+    ocrRunId++; // 中止殘留的背景辨識任務
+    lists[mode].forEach(x => {
+      done.delete(x.key);
+      x.box.checked = false;
+      x.row.classList.remove('done');
+      if (x.clear) x.clear();
+    });
+    const pks = new Set([...views[mode].querySelectorAll('button.cam')].map(b => b.dataset.pk));
+    pks.forEach(pk => {
+      seen.delete(pk);
+      verified.delete(pk);
+      (ph[pk] || []).forEach(([src]) => {
+        const pKey = photoBase(src);
+        ocrCache.delete(pKey);
+        delete om[pKey];
+      });
+      paintCam(pk);
+    });
+    save();
     count();
   };
 }
