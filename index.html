@@ -82,7 +82,7 @@ p{margin:20px 14px}
 <button id="reset">全部清除</button>
 </footer>
 <script>
-const VER = '4.2';
+const VER = '4.3';
 const main = document.querySelector('main');
 const $ = id => document.getElementById(id);
 const el = (tag, text, cls) => { const n = document.createElement(tag); n.textContent = text || ''; if (cls) n.className = cls; return n; };
@@ -193,7 +193,7 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
   const ocrCache = new Map();  // 照片檔名（不含時效參數）→ 最新辨識結果
   Object.entries(om).forEach(([k, v]) => { if (v && v.s) ocrCache.set(k, v); });
   const blobCache = new Map(); // 照片網址 → 已下載的 Blob（重試不重複抓圖）
-  let ocrReady = null, ocrProgress = () => {}, ocrTry = () => {}, ocrRunId = 0;
+  let ocrReady = null, ocrProgress = () => {}, ocrTry = () => {}, ocrRunId = 0, lastPsm = '';
   let ocrQueue = Promise.resolve(); // 避免多個 recognize 同時搶同一個 Worker
   const tick = () => new Promise(r => setTimeout(r, 0));
 
@@ -257,24 +257,36 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
     return best;
   }
 
-  // 前處理：灰階、輕微去噪、自動拉開對比（相容 iOS Safari）
-  function prep(src) {
+  // 前處理：安全灰階與對比拉伸；局部裁切不做 3x3 模糊，避免空白多時把細筆畫糊成黑塊
+  function prep(src, isCrop) {
     const w = src.width, h = src.height, c = document.createElement('canvas');
     c.width = w; c.height = h;
     const x = c.getContext('2d', { willReadFrequently: true });
     x.drawImage(src, 0, 0);
-    const img = x.getImageData(0, 0, w, h), d = img.data, g = new Uint8Array(w * h), o = new Uint8Array(w * h);
+    const img = x.getImageData(0, 0, w, h), d = img.data, g = new Uint8Array(w * h);
     for (let i = 0; i < g.length; i++) g[i] = (d[i * 4] * 3 + d[i * 4 + 1] * 6 + d[i * 4 + 2]) / 10;
-    for (let y = 0; y < h; y++) for (let xx = 0; xx < w; xx++) {
-      let sum = 0, n = 0;
-      for (let dy = -1; dy <= 1; dy++) { const yy = y + dy; if (yy < 0 || yy >= h) continue;
-        for (let dx = -1; dx <= 1; dx++) { const px = xx + dx; if (px < 0 || px >= w) continue; sum += g[yy * w + px]; n++; } }
-      o[y * w + xx] = sum / n;
+    let o = g;
+    const histRaw = new Uint32Array(256); g.forEach(v => histRaw[v]++);
+    const pickFrom = (hh, q) => { let a = 0; for (let v = 0; v < 256; v++) { a += hh[v]; if (a >= g.length * q) return v; } return 255; };
+    const rawLo = pickFrom(histRaw, 0.005), rawHi = pickFrom(histRaw, 0.95);
+    // 只有非裁切且原本對比偏低的圖才做輕微 3x3 去噪
+    if (!isCrop && rawHi - rawLo < 80) {
+      o = new Uint8Array(w * h);
+      for (let y = 0; y < h; y++) for (let xx = 0; xx < w; xx++) {
+        let sum = 0, n = 0;
+        for (let dy = -1; dy <= 1; dy++) { const yy = y + dy; if (yy < 0 || yy >= h) continue;
+          for (let dx = -1; dx <= 1; dx++) { const px = xx + dx; if (px < 0 || px >= w) continue; sum += g[yy * w + px]; n++; } }
+        o[y * w + xx] = sum / n;
+      }
     }
-    const hist = new Uint32Array(256); o.forEach(v => hist[v]++);
-    const pick = q => { let a = 0; for (let v = 0; v < 256; v++) { a += hist[v]; if (a >= o.length * q) return v; } return 255; };
-    const lo = pick(0.03), hi = Math.max(lo + 1, pick(0.97));
-    for (let i = 0; i < o.length; i++) { const v = Math.max(0, Math.min(255, (o[i] - lo) * 255 / (hi - lo))); d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = v; d[i * 4 + 3] = 255; }
+    const hist = o === g ? histRaw : new Uint32Array(256);
+    if (o !== g) o.forEach(v => hist[v]++);
+    const lo = Math.min(pickFrom(hist, 0.005), 130);
+    const hi = Math.max(lo + 40, pickFrom(hist, 0.95));
+    for (let i = 0; i < o.length; i++) {
+      const v = Math.max(0, Math.min(255, (o[i] - lo) * 255 / (hi - lo)));
+      d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = v; d[i * 4 + 3] = 255;
+    }
     x.putImageData(img, 0, 0);
     return c;
   }
@@ -339,10 +351,18 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
       .replace(/\s+/g, '')
       .replace(/[号唬]/g, '號')
       .replace(/[楼棲摟]/g, '樓')
+      .replace(/\u30cb/g, '二') // 片假名 ニ 常誤認自中文「二」
+      // 緊接「號」後的明體常見誤認（限定於號後樓層位置，避免誤改路名）
+      .replace(/(\d{1,4}號(?:之\d+)?[A-Za-z一二三四甲乙丙丁]?[棟幢館區\-－]?)[+＋土干千](?=[一二兩三四五六七八九\d]?[樓Ff構槽櫻模樸樣權])/g, '$1十')
+      .replace(/(\d{1,4}號(?:之\d+)?[A-Za-z一二三四甲乙丙丁]?[棟幢館區\-－]?[一二兩三四五六七八九十壹貳參肆伍陸柒捌玖拾廿\d]{1,3})[構槽櫻模樸樣權]/g, '$1樓')
       // 修正緊鄰數字或「號／樓」的常見字母誤認
       .replace(/(\d)[Oo](?=\d|[號樓F])/g, '$10')
       .replace(/[Oo](?=\d+[號樓F])/g, '0')
       .replace(/(\d)[Il](?=\d|[號樓F])/g, '$11')
+      // 中阿混寫樓層轉數字（如 十2樓 → 12樓、2十3樓 → 23樓）
+      .replace(/(\d)[十拾](\d)樓/g, '$1$2樓')
+      .replace(/(\d)[十拾]樓/g, '$10樓')
+      .replace(/[十拾](\d)樓/g, '1$1樓')
       // 中文樓層轉數字（如 八樓 → 8樓、十二樓 → 12樓）
       .replace(/([一二兩三四五六七八九十壹貳參肆伍陸柒捌玖拾廿]{1,3})樓/g, (_, z) => {
         const n = zhFloorToNum(z);
@@ -403,31 +423,43 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
     const best = skewAngle(c);
     await tick();
     if (runId !== ocrRunId) return null;
-    const clean = prep(c);
+    const clean = prep(c, Boolean(crop));
     await tick();
     const w = await ocrWorker();
     if (runId !== ocrRunId) return null;
 
-    // 精簡為 4～5 次高命中率嘗試，放大裁切後單次辨識速度大幅提升
+    // 局部裁切先跑乾淨原圖（PSM 6 適合單行/少行文字），避免先被前處理糊掉；只有「一致(ok)」才提早結束
     const tries = crop
-      ? [[best, 1], [0, 1], [best, 0], [0, 0]]
-      : [[best, 1], [best, 0], [best - 0.8, 1], [best + 0.8, 1], [0, 0]];
-    let raw = '', res = { s: 'none' };
-    for (let i = 0; i < tries.length; i++) {
+      ? [[0, 0, '6'], [best, 0, '6'], [0, 1, '6'], [best, 1, '6'], [0, 0, '3']]
+      : [[best, 0, '3'], [best, 1, '3'], [0, 0, '3'], [best - 0.8, 1, '3'], [best + 0.8, 1, '3']];
+    const uniqTries = [];
+    const seenT = new Set();
+    for (const item of tries) {
+      const k = item.join('|');
+      if (!seenT.has(k)) { seenT.add(k); uniqTries.push(item); }
+    }
+    const rank = { none: 0, bad: 1, warn: 2, ok: 3 };
+    let bestRaw = '', bestRes = { s: 'none' };
+    for (let i = 0; i < uniqTries.length; i++) {
       if (runId !== ocrRunId) return null;
-      ocrTry(i + 1, tries.length, Boolean(crop));
-      const canvas = rotated(tries[i][1] ? clean : c, tries[i][0]);
-      // 串列化送入 Worker，避免上一輪未結束的呼叫互相打架
-      const out = await (ocrQueue = ocrQueue.catch(() => {}).then(() => {
+      const [deg, usePrep, psm] = uniqTries[i];
+      ocrTry(i + 1, uniqTries.length, Boolean(crop));
+      const canvas = rotated(usePrep ? clean : c, deg);
+      // 串列化送入 Worker，並依模式切換 PSM，避免上一輪未結束的呼叫互相打架
+      const out = await (ocrQueue = ocrQueue.catch(() => {}).then(async () => {
         if (runId !== ocrRunId) return null;
+        if (lastPsm !== psm) {
+          try { await w.setParameters({ tessedit_pageseg_mode: psm }); lastPsm = psm; } catch (e) {}
+        }
         return w.recognize(canvas);
       }));
       if (!out || runId !== ocrRunId) return null;
-      raw = out.data.text;
-      res = judge(raw, unitText);
-      if (res.s !== 'none') break;
+      const raw = out.data.text;
+      const res = judge(raw, unitText);
+      if (rank[res.s] > rank[bestRes.s] || (!bestRaw && raw)) { bestRaw = raw; bestRes = res; }
+      if (res.s === 'ok') break;
     }
-    return { raw, res };
+    return { raw: bestRaw, res: bestRes };
   }
 
   // 計算相機按鈕狀態：人工確認無誤（綠，最高優先）> OCR 結果（紅 > 橘 > 綠）> 已看過（藍）
