@@ -79,9 +79,10 @@ try {
   let raw = location.hash.slice(1);
   if (raw.startsWith('g=')) { // 清單存在雲端，用代碼下載（內容是加密的）
     const [sid, fid] = raw.slice(2).split('.');
+    window.__sid = sid; // 照片辨識時，請這支 Google 程式代為下載照片
     const res = await fetch(`https://script.google.com/macros/s/${sid}/exec?id=${encodeURIComponent(fid)}`);
     const text = (await res.text()).trim();
-    if (!res.ok || text.startsWith('ERR')) return main.replaceChildren(el('p', '清單已過期或不存在，請回電腦重新按「手機 QR Code」，再掃一次。'), el('p', '網頁版本 3.4'));
+    if (!res.ok || text.startsWith('ERR')) return main.replaceChildren(el('p', '清單已過期或不存在，請回電腦重新按「手機 QR Code」，再掃一次。'), el('p', '網頁版本 3.5'));
     raw = '!' + text;
   }
   const bin = atob(raw.replace(/^[~!]/, '').replace(/-/g, '+').replace(/_/g, '/'));
@@ -243,9 +244,20 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
     return out;
   }
   async function readLabel(src, unitText) {
-    let blob;
-    try { blob = await (await fetch(src, { mode: 'cors', cache: 'no-store' })).blob(); }
-    catch (e) { throw new Error('這張照片的來源不允許讀取，無法辨識'); }
+    let blob = null;
+    if (window.__sid) { // 瀏覽器不能直接讀照片，改由 Google 程式代為下載
+      try {
+        const t = (await (await fetch(`https://script.google.com/macros/s/${window.__sid}/exec?img=${encodeURIComponent(src)}`)).text()).trim();
+        if (/^ERR/.test(t)) throw new Error(t);
+        blob = await (await fetch('data:application/octet-stream;base64,' + t)).blob();
+      } catch (e) {
+        if (/ERR:(400|401|403|404)/.test(String(e.message))) throw new Error('照片連結已過期，請回電腦重新產生 QR Code');
+        throw new Error('代為下載照片失敗，請確認 Google 程式已更新並重新部署');
+      }
+    } else {
+      try { blob = await (await fetch(src, { mode: 'cors', cache: 'no-store' })).blob(); }
+      catch (e) { throw new Error('這張照片的來源不允許讀取，無法辨識'); }
+    }
     const bmp = await createImageBitmap(blob), k = Math.min(1, 1800 / bmp.width);
     const c = document.createElement('canvas');
     c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
