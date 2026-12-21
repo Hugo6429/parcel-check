@@ -28,6 +28,10 @@ button.cam.seen::after{content:'✔';margin-left:3px;font-size:14px;color:#1565c
 .viewer .vunit{font-size:28px;color:#0d47a1;background:#ffe066;padding:0 8px;border-radius:6px}
 .viewer .vidx{font-size:28px;color:#fff;background:#2e7d32;padding:0 10px;margin-left:8px;border-radius:6px}
 .viewer .vidx small{font-size:16px;font-weight:400;margin-left:2px}
+.viewer .ocr{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-height:36px}
+.viewer .ocrbtn{padding:6px 12px;font-size:15px}
+.viewer .ocrout{font-size:16px;font-weight:700;padding:4px 10px;border-radius:6px;background:#455a64}
+.viewer .ocrout.ok{background:#2e7d32}.viewer .ocrout.bad{background:#c62828}.viewer .ocrout.warn{background:#ef6c00}
 .viewer .vsub{margin-top:4px;font-size:15px;font-weight:400;color:#ddd}
 .viewer .stage{position:relative;flex:1;min-height:0;overflow:hidden;touch-action:pan-y pinch-zoom}
 .viewer .track{display:flex;height:100%;will-change:transform;animation:pkf .25s}
@@ -77,7 +81,7 @@ try {
     const [sid, fid] = raw.slice(2).split('.');
     const res = await fetch(`https://script.google.com/macros/s/${sid}/exec?id=${encodeURIComponent(fid)}`);
     const text = (await res.text()).trim();
-    if (!res.ok || text.startsWith('ERR')) return main.replaceChildren(el('p', '清單已過期或不存在，請回電腦重新按「手機 QR Code」，再掃一次。'), el('p', '網頁版本 2.8'));
+    if (!res.ok || text.startsWith('ERR')) return main.replaceChildren(el('p', '清單已過期或不存在，請回電腦重新按「手機 QR Code」，再掃一次。'), el('p', '網頁版本 3.4'));
     raw = '!' + text;
   }
   const bin = atob(raw.replace(/^[~!]/, '').replace(/-/g, '+').replace(/_/g, '/'));
@@ -166,6 +170,119 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
   const msgExpired = '照片連結已過期。請回電腦重新按「手機 QR Code」，再掃一次（勾選紀錄會保留）。';
   const expired = () => exp && Date.now() / 1000 > exp;
   const hhmm = exp ? new Date(exp * 1000).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+  // ── 地址辨識（試驗版）：讀出照片上印刷的「○號○樓」，和系統登記的戶號比對，只當提示 ──
+  const OCR_CDN = 'https://cdn.jsdelivr.net/npm/';
+  const ocrCache = new Map(); // 照片網址 → 辨識結果
+  let ocrReady = null, ocrProgress = () => {}, ocrTry = () => {};
+  function ocrWorker() {
+    ocrReady = ocrReady || (async () => {
+      await new Promise((ok, no) => {
+        const sc = document.createElement('script');
+        sc.src = OCR_CDN + 'tesseract.js@5.1.1/dist/tesseract.min.js';
+        sc.onload = ok; sc.onerror = () => no(new Error('辨識元件下載失敗，請確認網路'));
+        document.head.append(sc);
+      });
+      return Tesseract.createWorker('chi_tra', 1, {
+        workerPath: OCR_CDN + 'tesseract.js@5.1.1/dist/worker.min.js',
+        corePath: OCR_CDN + 'tesseract.js-core@5.1.1/',
+        langPath: OCR_CDN + '@tesseract.js-data/chi_tra@1.0.0/4.0.0_best_int',
+        logger: m => ocrProgress(m),
+      });
+    })().catch(e => { ocrReady = null; throw e; });
+    return ocrReady;
+  }
+  // 估計歪斜角度：試各個角度，挑「文字行最整齊」的（照片歪 2～3 度就讀不出來）
+  function skewAngle(src) {
+    const W = 700, h = Math.round(src.height * W / src.width);
+    const mk = (w, hh) => { const c = document.createElement('canvas'); c.width = w; c.height = hh; const x = c.getContext('2d', { willReadFrequently: true }); x.fillStyle = '#fff'; x.fillRect(0, 0, w, hh); return [c, x]; };
+    const [small, sc] = mk(W, h); sc.drawImage(src, 0, 0, W, h);
+    const score = a => {
+      const [, c] = mk(W, h);
+      c.translate(W / 2, h / 2); c.rotate(a * Math.PI / 180); c.drawImage(small, -W / 2, -h / 2);
+      const d = c.getImageData(0, 0, W, h).data, g = new Float32Array(W * h);
+      let mean = 0;
+      for (let i = 0; i < g.length; i++) { g[i] = (d[i * 4] + d[i * 4 + 1] + d[i * 4 + 2]) / 3; mean += g[i]; }
+      const cut = mean / g.length * 0.7, rows = new Float32Array(h);
+      for (let y = 0; y < h; y++) for (let x = 0; x < W; x++) if (g[y * W + x] < cut) rows[y]++;
+      const m = rows.reduce((p, v) => p + v, 0) / h;
+      return rows.reduce((p, v) => p + (v - m) * (v - m), 0);
+    };
+    let best = 0, top = -1;
+    for (let a = -12; a <= 12; a += 1) { const v = score(a); if (v > top) { top = v; best = a; } }
+    for (let a = best - 0.75; a <= best + 0.75; a += 0.25) { const v = score(a); if (v > top) { top = v; best = a; } }
+    return best;
+  }
+  // 前處理：灰階、輕微模糊（壓掉雜訊）、自動拉開對比（不用 canvas.filter，iPhone 的 Safari 也能用）
+  function prep(src) {
+    const w = src.width, h = src.height, c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const x = c.getContext('2d', { willReadFrequently: true });
+    x.drawImage(src, 0, 0);
+    const img = x.getImageData(0, 0, w, h), d = img.data, g = new Uint8Array(w * h), o = new Uint8Array(w * h);
+    for (let i = 0; i < g.length; i++) g[i] = (d[i * 4] * 3 + d[i * 4 + 1] * 6 + d[i * 4 + 2]) / 10;
+    for (let y = 0; y < h; y++) for (let xx = 0; xx < w; xx++) { // 3x3 平均
+      let sum = 0, n = 0;
+      for (let dy = -1; dy <= 1; dy++) { const yy = y + dy; if (yy < 0 || yy >= h) continue;
+        for (let dx = -1; dx <= 1; dx++) { const px = xx + dx; if (px < 0 || px >= w) continue; sum += g[yy * w + px]; n++; } }
+      o[y * w + xx] = sum / n;
+    }
+    const hist = new Uint32Array(256); o.forEach(v => hist[v]++);
+    const pick = q => { let a = 0; for (let v = 0; v < 256; v++) { a += hist[v]; if (a >= o.length * q) return v; } return 255; };
+    const lo = pick(0.03), hi = Math.max(lo + 1, pick(0.97));
+    for (let i = 0; i < o.length; i++) { const v = Math.max(0, Math.min(255, (o[i] - lo) * 255 / (hi - lo))); d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = v; d[i * 4 + 3] = 255; }
+    x.putImageData(img, 0, 0);
+    return c;
+  }
+  function rotated(src, deg) {
+    if (!deg) return src;
+    const r = deg * Math.PI / 180, cs = Math.abs(Math.cos(r)), sn = Math.abs(Math.sin(r));
+    const out = document.createElement('canvas');
+    out.width = Math.ceil(src.width * cs + src.height * sn); out.height = Math.ceil(src.width * sn + src.height * cs);
+    const oc = out.getContext('2d'); oc.fillStyle = '#fff'; oc.fillRect(0, 0, out.width, out.height);
+    oc.translate(out.width / 2, out.height / 2); oc.rotate(r); oc.drawImage(src, -src.width / 2, -src.height / 2);
+    return out;
+  }
+  async function readLabel(src, unitText) {
+    let blob;
+    try { blob = await (await fetch(src, { mode: 'cors', cache: 'no-store' })).blob(); }
+    catch (e) { throw new Error('這張照片的來源不允許讀取，無法辨識'); }
+    const bmp = await createImageBitmap(blob), k = Math.min(1, 1800 / bmp.width);
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    // 角度差 0.5 度就可能讀不出來，所以以估計角度為中心依序多試幾種（有前處理／原圖），讀到地址就停
+    const best = skewAngle(c), clean = prep(c), w = await ocrWorker();
+    const tries = [[best, 1], [best, 0], [best - 0.5, 1], [best + 0.5, 1], [best - 0.5, 0], [best + 0.5, 0], [best - 1, 1], [best + 1, 1], [0, 1]];
+    let raw = '', res = { s: 'none' };
+    for (let i = 0; i < tries.length; i++) {
+      ocrTry(i + 1, tries.length);
+      raw = (await w.recognize(rotated(tries[i][1] ? clean : c, tries[i][0]))).data.text;
+      res = judge(raw, unitText);
+      if (res.s !== 'none') break;
+    }
+    return { raw, res };
+  }
+  function judge(text, unitText) {
+    const u = /^(\d+)#(\d+)$/.exec(unitText);
+    if (!u) return { s: 'none' };
+    const B = u[1], F = String(Number(u[2]));
+    const t = text.replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 65248)).replace(/\s+/g, '').replace(/楼|棲/g, '樓');
+    const num = x => String(Number(x));
+    const pat = /(?<!\d)(\d{1,4})號(?:之\d+)?(\d{1,2})[樓Ff]/g;
+    const pairsOf = x => [...x.matchAll(pat)].map(m => [m[1], num(m[2])]);
+    // 貨運單上也有寄件人的地址，只看「收件人」那一段（到寄件人標記之前）
+    const r = t.search(/收[貨件]人/), sd = t.search(/寄[貨件]人/);
+    const body = r < 0 && sd < 0 ? t : r >= 0 ? t.slice(r, sd > r ? sd : undefined) : t.slice(0, sd);
+    if (pairsOf(t).some(([b, f]) => b === B && f === F)) return { s: 'ok', found: `${B}號${F}樓` };
+    const pairs = pairsOf(body);
+    if (pairs.length) return { s: 'bad', found: pairs.map(([b, f]) => `${b}號${f}樓`).join('、') };
+    const bs = [...body.matchAll(/(?<!\d)(\d{1,4})號/g)].map(x => x[1]), fs = [...body.matchAll(/(?<!\d)(\d{1,2})[樓Ff]/g)].map(x => num(x[1]));
+    const seen = [...bs.map(x => x + '號'), ...fs.map(x => x + '樓')].join('、');
+    if (bs.includes(B) && fs.includes(F)) return { s: 'ok', found: `${B}號…${F}樓` };
+    if (bs.includes(B) || fs.includes(F)) return { s: 'warn', found: seen };
+    return seen ? { s: 'bad', found: seen } : { s: 'none' };
+  }
+
   // 看過就標示：同編號的按鈕一起加框
   function markSeen(key) {
     seen.add(key); save();
@@ -179,6 +296,32 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
     const btn = (text, fn, cls) => { const x = el('button', text, cls); x.type = 'button'; x.onclick = fn; return x; };
     const prev = btn('‹', () => photo(pi - 1), 'arrow left'), next = btn('›', () => photo(pi + 1), 'arrow right');
     const jPrev = btn('', () => item(ci - 1)), jNext = btn('', () => item(ci + 1));
+    // 地址辨識：按一下才辨識目前這張照片
+    const ocrBox = el('div', '', 'ocr'), ocrOut = el('span', '', 'ocrout');
+    const out = (text, cls) => { ocrOut.textContent = text; ocrOut.className = 'ocrout ' + (cls || ''); ocrOut.hidden = !text; };
+    const ocrBtn = btn('辨識地址', async () => {
+      const src = list[pi][0], unitText = unit(no);
+      if (expired()) return out(msgExpired, 'none');
+      ocrBtn.disabled = true; out('辨識中…（第一次要下載辨識資料）', 'none');
+      ocrProgress = m => { if (m.status && m.progress != null && m.status !== 'recognizing text') out(`載入辨識資料… ${Math.round(m.progress * 100)}%`, 'none'); };
+      ocrTry = (i, n) => out(`辨識中…（第 ${i}/${n} 次嘗試）`, 'none');
+      try {
+        const { raw, res } = await readLabel(src, unitText);
+        ocrCache.set(src, { ...res, unit: unitText, raw });
+        if (list[pi] && list[pi][0] === src) showOcr();
+      } catch (e) { out(e.message, 'none'); }
+      ocrBtn.disabled = false;
+    }, 'ocrbtn');
+    ocrOut.onclick = () => { const r = ocrCache.get(list[pi][0]); if (r) alert(r.raw || '(沒有讀到文字)'); };
+    ocrBox.append(ocrBtn, ocrOut);
+    function showOcr() {
+      const r = ocrCache.get(list[pi][0]);
+      ocrBtn.textContent = r ? '重新辨識' : '辨識地址';
+      if (!r) return out('');
+      const label = { ok: `✔ 一致　讀到 ${r.found}`, bad: `✖ 不一致　讀到 ${r.found}（系統 ${r.unit}）`,
+        warn: `⚠ 只讀到部分　${r.found}`, none: '？ 讀不到地址，請目視確認' }[r.s];
+      out(label, r.s);
+    }
     const close = () => { box.remove(); main.querySelectorAll('.focus').forEach(x => x.classList.remove('focus')); };
     const width = () => stage.clientWidth || 1;
 
@@ -237,6 +380,7 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
       prev.disabled = pi === 0; next.disabled = pi === list.length - 1;
       track.style.transition = animate ? 'transform .3s cubic-bezier(.22,.8,.3,1)' : 'none';
       track.style.transform = `translateX(${-pi * 100}%)`;
+      showOcr();
     }
     function item(k) {
       if (k < 0 || k >= cams.length) return;
@@ -298,7 +442,7 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
     stage.addEventListener('touchcancel', () => { if (drag) photo(pi); x0 = null; drag = false; });
 
     const jumps = el('div', '', 'jumps'); jumps.append(jPrev, jNext);
-    box.append(btn('關閉', close, 'x'), cap, stage, jumps);
+    box.append(btn('關閉', close, 'x'), cap, ocrBox, stage, jumps);
     document.body.append(box); item(ci);
   }
   function photoBtn(key, no, loc) {
