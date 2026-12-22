@@ -82,7 +82,7 @@ p{margin:20px 14px}
 <button id="reset">全部清除</button>
 </footer>
 <script>
-const VER = '4.3';
+const VER = '4.4';
 const main = document.querySelector('main');
 const $ = id => document.getElementById(id);
 const el = (tag, text, cls) => { const n = document.createElement(tag); n.textContent = text || ''; if (cls) n.className = cls; return n; };
@@ -258,7 +258,7 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
   }
 
   // 前處理：安全灰階與對比拉伸；局部裁切不做 3x3 模糊，避免空白多時把細筆畫糊成黑塊
-  function prep(src, isCrop) {
+  function prep(src, isCrop, forceBlur) {
     const w = src.width, h = src.height, c = document.createElement('canvas');
     c.width = w; c.height = h;
     const x = c.getContext('2d', { willReadFrequently: true });
@@ -270,7 +270,7 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
     const pickFrom = (hh, q) => { let a = 0; for (let v = 0; v < 256; v++) { a += hh[v]; if (a >= g.length * q) return v; } return 255; };
     const rawLo = pickFrom(histRaw, 0.005), rawHi = pickFrom(histRaw, 0.95);
     // 只有非裁切且原本對比偏低的圖才做輕微 3x3 去噪
-    if (!isCrop && rawHi - rawLo < 80) {
+    if (!isCrop && (forceBlur || rawHi - rawLo < 80)) {
       o = new Uint8Array(w * h);
       for (let y = 0; y < h; y++) for (let xx = 0; xx < w; xx++) {
         let sum = 0, n = 0;
@@ -424,6 +424,7 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
     await tick();
     if (runId !== ocrRunId) return null;
     const clean = prep(c, Boolean(crop));
+    const blurred = crop ? null : prep(c, false, true); // 雜訊多、歪斜的照片靠這個（3.6 版的做法）
     await tick();
     const w = await ocrWorker();
     if (runId !== ocrRunId) return null;
@@ -431,7 +432,7 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
     // 局部裁切先跑乾淨原圖（PSM 6 適合單行/少行文字），避免先被前處理糊掉；只有「一致(ok)」才提早結束
     const tries = crop
       ? [[0, 0, '6'], [best, 0, '6'], [0, 1, '6'], [best, 1, '6'], [0, 0, '3']]
-      : [[best, 0, '3'], [best, 1, '3'], [0, 0, '3'], [best - 0.8, 1, '3'], [best + 0.8, 1, '3']];
+      : [[best, 0, '3'], [best, 1, '3'], [best, 2, '3'], [best - 0.5, 2, '3'], [best + 0.5, 2, '3'], [best - 0.5, 0, '3'], [best + 0.5, 0, '3'], [best - 1, 2, '3'], [best + 1, 2, '3'], [0, 0, '3'], [0, 2, '3']];
     const uniqTries = [];
     const seenT = new Set();
     for (const item of tries) {
@@ -444,7 +445,7 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
       if (runId !== ocrRunId) return null;
       const [deg, usePrep, psm] = uniqTries[i];
       ocrTry(i + 1, uniqTries.length, Boolean(crop));
-      const canvas = rotated(usePrep ? clean : c, deg);
+      const canvas = rotated(usePrep === 2 ? blurred : usePrep ? clean : c, deg);
       // 串列化送入 Worker，並依模式切換 PSM，避免上一輪未結束的呼叫互相打架
       const out = await (ocrQueue = ocrQueue.catch(() => {}).then(async () => {
         if (runId !== ocrRunId) return null;
@@ -457,7 +458,8 @@ function render({ t, d, m = [], h = {}, ph = {}, exp = 0 }) {
       const raw = out.data.text;
       const res = judge(raw, unitText);
       if (rank[res.s] > rank[bestRes.s] || (!bestRaw && raw)) { bestRaw = raw; bestRes = res; }
-      if (res.s === 'ok') break;
+      // 讀到完整「○號○樓」且不一致，也算有結論，不必把所有角度都試完（手機上會很久）
+      if (res.s === 'ok' || (res.s === 'bad' && /\d+號\d+樓/.test(res.found || ''))) break;
     }
     return { raw: bestRaw, res: bestRes };
   }
